@@ -1,0 +1,23 @@
+# Network
+httpx[socks]==0.27.0
+PySocks==1.7.1
+
+# Security & Validation
+python-magic==0.4.27
+yara-python==4.5.1
+pyclamd==0.4.0
+
+# Parsing
+beautifulsoup4==4.12.3
+
+# TUI
+textual==0.53.0
+prompt_toolkit==3.0.43
+
+# Storage
+# (Using pysqlite3 with sqlcipher requires specific build, fallback to standard sqlite3 for now if sqlcipher is tough on Windows/Docker)
+pysqlite3-binary==0.5.2 
+
+# Optional AI
+# Removed ollama package to prevent httpx version conflicts
+# (We interact with Ollama via raw HTTP requests instead)
