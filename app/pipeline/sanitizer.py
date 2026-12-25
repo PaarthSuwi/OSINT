@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 
@@ -35,7 +36,7 @@ class Sanitizer:
         re.IGNORECASE | re.DOTALL,
     )
     DANGEROUS_SINGLE_TAGS = re.compile(
-        r"<\s*/?\s*(script|style|iframe|object|embed|applet|svg|math|img|body|meta|link|form)\b[^>]*>",
+        r"<\s*/?\s*(script|style|iframe|object|embed|applet|svg|math|img|body|meta|link|form|details)\b[^>]*(?:>|$)",
         re.IGNORECASE,
     )
     EVENT_HANDLERS = re.compile(
@@ -43,7 +44,7 @@ class Sanitizer:
         re.IGNORECASE,
     )
     DANGEROUS_SCHEMES = re.compile(
-        r"\b(?:javascript|vbscript)\s*:|\bdata\s*:\s*text/html\b",
+        r"(?:j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t|v\s*b\s*s\s*c\s*r\s*i\s*p\s*t)\s*:|d\s*a\s*t\s*a\s*:\s*text/html\b",
         re.IGNORECASE,
     )
 
@@ -65,7 +66,8 @@ class Sanitizer:
     @classmethod
     def strip_xss(cls, text: str) -> str:
         """Strip active HTML/XSS blocks, inline event handlers, and dangerous URI schemes."""
-        cleaned = cls.DANGEROUS_BLOCKS.sub("", text)
+        unescaped = html.unescape(text)
+        cleaned = cls.DANGEROUS_BLOCKS.sub("", unescaped)
         cleaned = cls.DANGEROUS_SINGLE_TAGS.sub("", cleaned)
         cleaned = cls.EVENT_HANDLERS.sub("", cleaned)
         cleaned = cls.DANGEROUS_SCHEMES.sub("[blocked-uri]:", cleaned)

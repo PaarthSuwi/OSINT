@@ -138,6 +138,7 @@ def validate_host(
     port: int = 443,
     *,
     allow_onion: bool = False,
+    skip_dns: bool = False,
     resolver: ResolverFunc | None = None,
 ) -> list[str]:
     """Validate a hostname and ensure all resolved IPs are public."""
@@ -163,6 +164,9 @@ def validate_host(
     if "." not in host:
         raise SSRFError(f"Blocked single-label/non-public hostname: {host}")
 
+    if skip_dns:
+        return []
+
     resolve_fn = resolver or default_dns_resolver
     try:
         resolved_ips = resolve_fn(host, port)
@@ -184,6 +188,7 @@ def validate_url(
     url: str,
     *,
     allow_onion: bool = False,
+    skip_dns: bool = False,
     resolver: ResolverFunc | None = None,
 ) -> ValidatedTarget:
     """Validate an HTTP(S) URL against SSRF and scheme rules."""
@@ -208,7 +213,7 @@ def validate_url(
         raise SSRFError(f"Invalid port in URL '{cleaned}': {exc}") from exc
 
     host = _normalize_hostname(parsed.hostname)
-    resolved_ips = validate_host(host, port, allow_onion=allow_onion, resolver=resolver)
+    resolved_ips = validate_host(host, port, allow_onion=allow_onion, skip_dns=skip_dns, resolver=resolver)
 
     return ValidatedTarget(
         url=cleaned,

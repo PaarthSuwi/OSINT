@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import httpx
+import pytest
 
 from app.ai.ollama_client import LocalAIClient
 from app.intel.report_exporter import export_json, export_markdown
@@ -166,7 +167,106 @@ def test_controller_tui_commands_and_audit_with_mocks(tmp_path: Path):
         hist_out = asyncio.run(ctrl.execute_command("history"))
         assert "No saved intelligence records" in hist_out
 
-        burn_out = asyncio.run(ctrl.execute_command("burn"))
+        prompt_out = asyncio.run(ctrl.execute_command("burn"))
+        assert "burn --yes" in prompt_out
+
+        burn_out = asyncio.run(ctrl.execute_command("burn --yes"))
         assert "SECURE BURN COMPLETE" in burn_out
+
+        # DB remains usable after TUI burn
+        hist_after = asyncio.run(ctrl.execute_command("history"))
+        assert "No saved intelligence records" in hist_after
     finally:
         ctrl.close()
+
+
+def test_security_and_edge_case_regressions(tmp_path: Path):
+    from app.intel.dns_intel import normalize_domain
+    from app.intel.report_exporter import export_markdown, sanitize_structure
+    from app.intel.tls_intel import inspect_tls
+    from app.main import OsintController, _build_parser
+    from app.network.ssrf import validate_url
+    from app.pipeline.sanitizer import Sanitizer
+    from app.pipeline.scanner import SecurityScanner
+    from app.storage.database import SecureStorage
+
+    # 1. Common CLI flags before subcommand are preserved (not clobbered by subparser defaults).
+    args = _build_parser().parse_args(["--tor", "--ephemeral", "--offline-ai", "scrape", "https://example.com"])
+    assert args.tor is True
+    assert args.ephemeral is True
+    assert args.offline_ai is True
+
+    # 2. Tor / skip_dns skips local OS DNS resolution while preserving literal/private IP blocks.
+    dns_calls: list[str] = []
+
+    def spy_resolver(host: str, port: int) -> list[str]:
+        dns_calls.append(f"{host}:{port}")
+        return ["93.184.216.34"]
+
+    import importlib.util
+    validate_url("https://example.com", allow_onion=True, skip_dns=True, resolver=spy_resolver)
+    tls_res = inspect_tls("example.com", use_tor=True, resolver=spy_resolver)
+    assert tls_res["status"] == "skipped"
+    if importlib.util.find_spec("socksio") is not None:
+        ctrl_tor = OsintController(use_tor=True, ephemeral=True, offline_ai=True)
+        try:
+            dns_res = ctrl_tor.dns_lookup("example.com", save=False)
+            assert dns_res["dns"]["status"] == "skipped"
+        finally:
+            ctrl_tor.close()
+    assert dns_calls == []
+
+    # 3. Missing DB check on burn/export does not leave an empty DB file behind.
+    missing_db = tmp_path / "should_not_exist.db"
+    assert cli_main(["burn", "--yes", "--db", str(missing_db)]) == 1
+    assert not missing_db.exists()
+    assert cli_main(["export", "1", "--db", str(missing_db)]) == 1
+    assert not missing_db.exists()
+
+    # 4. Locked DB raises RuntimeError on secure_burn instead of claiming success.
+    locked_db = tmp_path / "locked.db"
+    holder = SecureStorage(db_path=str(locked_db))
+    burner = SecureStorage(db_path=str(locked_db))
+    holder.store_data("https://secret.example", "secret payload")
+    try:
+        with pytest.raises(RuntimeError, match="Secure burn incomplete"):
+            burner.secure_burn()
+    finally:
+        holder.close()
+        burner.close()
+
+    # 5. Deeply nested JSON-LD/dict does not trigger RecursionError.
+    deep: dict = {}
+    cur = deep
+    for _ in range(1500):
+        nxt: dict = {}
+        cur["a"] = nxt
+        cur = nxt
+    sanitized = sanitize_structure(deep)
+    assert isinstance(sanitized, dict)
+
+    # 6. IPv6 + port extraction, invalid port rejection, punycode normalization, userinfo rejection.
+    res_v6 = inspect_tls("[2001:4860:4860::8888]:443", use_tor=True)
+    assert res_v6["host"] == "2001:4860:4860::8888"
+    assert res_v6["port"] == 443
+    with pytest.raises(ValueError):
+        inspect_tls("example.com:badport", use_tor=True)
+    with pytest.raises(ValueError):
+        inspect_tls("example.com", port=0, use_tor=True)
+    assert normalize_domain("münchen.de") == "xn--mnchen-3ya.de"
+    ctrl_cred = OsintController(use_tor=False, ephemeral=True, offline_ai=True)
+    try:
+        with pytest.raises(ValueError, match="embedded credentials"):
+            ctrl_cred.audit_target("https://user:pass@example.com", save=False)
+    finally:
+        ctrl_cred.close()
+
+    # 7. UTF-8 BOM HTML, late null bytes, obfuscated XSS, and Markdown fence escaping.
+    scanner = SecurityScanner()
+    assert scanner.detect_mime(b"\xef\xbb\xbf<!DOCTYPE html><html></html>") == "text/html"
+    assert scanner.detect_mime(b"<html>" + b"A" * 5000 + b"\x00</html>") == "application/octet-stream"
+    assert "[blocked-uri]:" in Sanitizer.sanitize("<a href='&#106;avascript:alert(1)'>x</a>")
+    assert "[blocked-uri]:" in Sanitizer.sanitize("<a href='java\tscript:alert(1)'>x</a>")
+    assert "<img" not in Sanitizer.sanitize("<img src=x onerror=alert(1)")
+    md = export_markdown({"target": "ex`ample", "sanitized_text": "hello ``` break"})
+    assert "``` break" not in md

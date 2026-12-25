@@ -10,14 +10,21 @@ from typing import Any
 from app.pipeline.sanitizer import Sanitizer
 
 
-def sanitize_structure(value: Any) -> Any:
-    """Recursively sanitize all strings within dicts/lists before export."""
+def sanitize_structure(value: Any, *, _depth: int = 0, max_depth: int = 50) -> Any:
+    """Recursively sanitize all strings within dicts/lists up to `max_depth` before export."""
+    if _depth >= max_depth:
+        return "[truncated-max-depth]"
     if isinstance(value, str):
         return Sanitizer.sanitize(value)
     if isinstance(value, dict):
-        return {sanitize_structure(str(k)): sanitize_structure(v) for k, v in value.items()}
+        return {
+            sanitize_structure(str(k), _depth=_depth + 1, max_depth=max_depth): sanitize_structure(
+                v, _depth=_depth + 1, max_depth=max_depth
+            )
+            for k, v in value.items()
+        }
     if isinstance(value, (list, tuple)):
-        return [sanitize_structure(item) for item in value]
+        return [sanitize_structure(item, _depth=_depth + 1, max_depth=max_depth) for item in value]
     return value
 
 
@@ -37,7 +44,7 @@ def export_markdown(report: dict[str, Any], output_path: str | Path | None = Non
     data = sanitize_structure(report)
     lines: list[str] = []
 
-    target = data.get("target") or data.get("url") or data.get("domain") or "unknown"
+    target = str(data.get("target") or data.get("url") or data.get("domain") or "unknown").replace("`", "'").replace("\n", " ")
     kind = str(data.get("kind", "osint-report")).upper()
     generated_at = data.get("generated_at") or datetime.now(timezone.utc).isoformat()
 
@@ -130,7 +137,7 @@ def export_markdown(report: dict[str, Any], output_path: str | Path | None = Non
             lines.append(
                 "- **Missing Security Headers**: " + ", ".join(f"`{h}`" for h in tech["missing_security_headers"])
             )
-        preview = (web_data.get("sanitized_text") or "")[:1200]
+        preview = (web_data.get("sanitized_text") or "")[:1200].replace("```", "` ` `")
         if preview:
             lines.append("")
             lines.append("### Sanitized Text Preview")

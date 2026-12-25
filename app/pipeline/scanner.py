@@ -62,7 +62,7 @@ def detect_mime_fallback(data: bytes) -> str:
     if data.startswith(b"#!/bin/"):
         return "text/x-shellscript"
 
-    if b"\x00" in data[:4096]:
+    if b"\x00" in data:
         return "application/octet-stream"
 
     sample = data[:4096]
@@ -78,7 +78,7 @@ def detect_mime_fallback(data: bytes) -> str:
         except Exception:
             return "application/octet-stream"
 
-    lowered = decoded.lstrip().lower()
+    lowered = decoded.lstrip("\ufeff").lstrip().lower()
     if lowered.startswith(("<!doctype html", "<html", "<head", "<body")):
         return "text/html"
     if lowered.startswith(("<?xml", "<urlset", "<sitemapindex", "<rss", "<feed")):
@@ -92,9 +92,9 @@ def scan_yara_fallback(data: bytes) -> list[str]:
     """Deterministic Python fallback implementing rules/malicious_patterns.yar."""
     matched: list[str] = []
 
-    is_pe = data.startswith(b"MZ") and b"PE\x00\x00" in data
+    is_pe = data.startswith(b"MZ") and (b"PE\x00\x00" in data or len(data) < 512)
     is_elf = data.startswith(b"\x7fELF")
-    is_macho = data.startswith(b"\xca\xfe\xba\xbe")
+    is_macho = data.startswith((b"\xca\xfe\xba\xbe", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe"))
     is_sh = data.startswith(b"#!/bin/")
     if is_pe or is_elf or is_macho or is_sh:
         matched.append("malicious_binary")

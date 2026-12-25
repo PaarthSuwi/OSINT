@@ -198,12 +198,17 @@ class SecureStorage:
             f"{self.db_path}-journal",
         ]
 
+        failures: list[str] = []
         for target in targets:
             if not os.path.exists(target):
                 continue
             size = os.path.getsize(target)
             if size == 0:
-                os.remove(target)
+                try:
+                    os.remove(target)
+                except Exception as exc:
+                    logger.error("Failed to remove empty file %s: %s", target, exc)
+                    failures.append(f"{target} ({exc})")
                 continue
 
             logger.info("Overwriting %s (%d bytes)", target, size)
@@ -222,5 +227,12 @@ class SecureStorage:
                 os.remove(target)
             except Exception as exc:
                 logger.error("Failed to completely wipe %s: %s", target, exc)
+                failures.append(f"{target} ({exc})")
+
+        if failures or any(os.path.exists(t) for t in targets):
+            remaining = [t for t in targets if os.path.exists(t)]
+            raise RuntimeError(
+                f"Secure burn incomplete; locked or remaining files: {remaining or failures}"
+            )
 
         logger.warning("SECURE BURN COMPLETE.")

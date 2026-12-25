@@ -30,7 +30,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application files
-COPY .. /app/
+COPY . /app/
 
 # Switch to non-root user definitively
 USER osint:osint

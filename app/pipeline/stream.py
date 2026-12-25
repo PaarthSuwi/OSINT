@@ -111,7 +111,9 @@ class StreamInterceptor:
 
     def _stream_once(self, url: str, *, max_bytes: int | None = None) -> FetchResult:
         limit = max_bytes if max_bytes is not None else self.max_payload_size
-        validate_url(url, allow_onion=self.use_tor, resolver=self.resolver)
+        validate_url(
+            url, allow_onion=self.use_tor, skip_dns=self.use_tor, resolver=self.resolver
+        )
         self.rate_limiter.wait()
 
         downloaded = 0
@@ -158,7 +160,12 @@ class StreamInterceptor:
         robots_allowed = True
 
         for hop in range(MAX_REDIRECTS + 1):
-            validate_url(current_url, allow_onion=self.use_tor, resolver=self.resolver)
+            validate_url(
+                current_url,
+                allow_onion=self.use_tor,
+                skip_dns=self.use_tor,
+                resolver=self.resolver,
+            )
 
             if check_robots and self.respect_robots:
                 if not self.is_allowed_by_robots(current_url):

@@ -17,19 +17,19 @@ logger = logging.getLogger(__name__)
 
 
 def normalize_domain(target: str) -> str:
-    """Extract and normalize a domain/hostname from a raw domain or URL."""
+    """Extract and normalize a domain/hostname (IDNA ASCII) from a raw domain or URL."""
     raw = (target or "").strip()
     if not raw:
         raise ValueError("Domain target must not be empty.")
-    if "://" in raw:
-        parsed = urlsplit(raw)
-        host = parsed.hostname or ""
-    else:
-        host = raw.split("/")[0].split(":")[0]
-    host = host.strip().rstrip(".").lower()
+    candidate = raw if "://" in raw else f"https://{raw}"
+    parsed = urlsplit(candidate)
+    host = (parsed.hostname or "").strip().rstrip(".").lower()
     if not host:
         raise ValueError(f"Could not extract domain from '{target}'.")
-    return host
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
 
 
 def parse_spf_record(txt_records: list[str]) -> dict[str, Any] | None:

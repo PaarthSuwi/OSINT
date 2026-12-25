@@ -147,10 +147,18 @@ class OsintController:
         return sanitize_structure(report)
 
     def dns_lookup(self, target: str, *, save: bool = False) -> dict[str, Any]:
-        result = lookup_dns(target)
+        domain = normalize_domain(target)
+        if self.use_tor:
+            result: dict[str, Any] = {
+                "domain": domain,
+                "status": "skipped",
+                "reason": "Direct DNS resolver lookup skipped in Tor mode to prevent clearnet DNS leakage.",
+            }
+        else:
+            result = lookup_dns(domain)
         report: dict[str, Any] = {
             "kind": "dns",
-            "target": result["domain"],
+            "target": domain,
             "network_mode": "tor" if self.use_tor else "public-passive",
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "dns": result,
@@ -219,14 +227,27 @@ class OsintController:
 
     def audit_target(self, target: str, *, save: bool = True) -> dict[str, Any]:
         """Run a comprehensive passive technical audit (DNS + TLS + RDAP + robots/sitemap + webpage)."""
-        url = target if "://" in target else f"https://{target}"
-        domain = normalize_domain(url)
+        raw_url = target if "://" in target else f"https://{target}"
+        domain = normalize_domain(raw_url)
+        from urllib.parse import urlsplit, urlunsplit
+        parts = urlsplit(raw_url)
+        # Strip any embedded user:pass@ before storing/displaying or fetching
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("Target URLs containing embedded credentials are not permitted.")
+        url = urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, parts.fragment))
 
         dns_data: dict[str, Any]
-        try:
-            dns_data = lookup_dns(domain)
-        except Exception as exc:
-            dns_data = {"domain": domain, "error": str(exc)}
+        if self.use_tor:
+            dns_data = {
+                "domain": domain,
+                "status": "skipped",
+                "reason": "Direct DNS resolver lookup skipped in Tor mode to prevent clearnet DNS leakage.",
+            }
+        else:
+            try:
+                dns_data = lookup_dns(domain)
+            except Exception as exc:
+                dns_data = {"domain": domain, "error": str(exc)}
 
         tls_data: dict[str, Any]
         try:
@@ -363,8 +384,12 @@ class OsintController:
                 "  burn                  - Securely wipe the local SQLite database"
             )
         if action == "burn":
+            if "--yes" not in args:
+                return "[!] Confirm database destruction by running: burn --yes"
             self.db.secure_burn()
-            return "[+] SECURE BURN COMPLETE. DATABASE DESTROYED."
+            # Re-open fresh clean DB state so subsequent TUI commands still work.
+            self.db = SecureStorage(db_path=self.db.db_path, ephemeral_mode=self.db.ephemeral)
+            return "[+] SECURE BURN COMPLETE. FRESH DATABASE READY."
         if action == "rotate":
             if not self.use_tor:
                 return "[!] Tor mode is disabled. Start with --tor to enable Tor circuit rotation."
@@ -393,6 +418,15 @@ def _build_parser() -> argparse.ArgumentParser:
     common.add_argument("--offline-ai", action="store_true", default=False, help="Force deterministic offline summary without contacting Ollama.")
     common.add_argument("--ignore-robots", action="store_true", default=False, help="Bypass robots.txt disallow check (use only with authorization).")
 
+    common_sub = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
+    common_sub.add_argument("--tor", action="store_true", help=argparse.SUPPRESS)
+    common_sub.add_argument("--db", help=argparse.SUPPRESS)
+    common_sub.add_argument("--ephemeral", action="store_true", help=argparse.SUPPRESS)
+    common_sub.add_argument("--rate-limit", type=float, help=argparse.SUPPRESS)
+    common_sub.add_argument("--timeout", type=float, help=argparse.SUPPRESS)
+    common_sub.add_argument("--offline-ai", action="store_true", help=argparse.SUPPRESS)
+    common_sub.add_argument("--ignore-robots", action="store_true", help=argparse.SUPPRESS)
+
     output_flags = argparse.ArgumentParser(add_help=False)
     output_flags.add_argument("--json", action="store_true", dest="as_json", help="Print JSON report to stdout.")
     output_flags.add_argument("--export-json", default=None, help="Write JSON report to path.")
@@ -405,51 +439,51 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("tui", parents=[common], help="Launch the interactive Textual TUI.")
+    sub.add_parser("tui", parents=[common_sub], help="Launch the interactive Textual TUI.")
 
-    p_scrape = sub.add_parser("scrape", parents=[common, output_flags], help="Scrape and sanitize a public HTTP(S) page.")
+    p_scrape = sub.add_parser("scrape", parents=[common_sub, output_flags], help="Scrape and sanitize a public HTTP(S) page.")
     p_scrape.add_argument("url", help="Public HTTP/HTTPS URL to scrape.")
     p_scrape.add_argument("--no-save", action="store_true", help="Do not persist result to SQLite.")
 
-    p_audit = sub.add_parser("audit", parents=[common, output_flags], help="Run full passive audit (DNS, TLS, RDAP, robots/sitemap, web).")
+    p_audit = sub.add_parser("audit", parents=[common_sub, output_flags], help="Run full passive audit (DNS, TLS, RDAP, robots/sitemap, web).")
     p_audit.add_argument("target", help="Public domain or URL to audit.")
     p_audit.add_argument("--no-save", action="store_true", help="Do not persist result to SQLite.")
 
-    p_dns = sub.add_parser("dns", parents=[common, output_flags], help="Inspect DNS records and SPF/DMARC mail posture.")
+    p_dns = sub.add_parser("dns", parents=[common_sub, output_flags], help="Inspect DNS records and SPF/DMARC mail posture.")
     p_dns.add_argument("domain", help="Domain or URL.")
     p_dns.add_argument("--save", action="store_true", help="Persist result to SQLite.")
 
-    p_tls = sub.add_parser("tls", parents=[common, output_flags], help="Inspect TLS certificate and expiry.")
+    p_tls = sub.add_parser("tls", parents=[common_sub, output_flags], help="Inspect TLS certificate and expiry.")
     p_tls.add_argument("host", help="Hostname or URL.")
     p_tls.add_argument("--port", type=int, default=443, help="TLS port (default: 443).")
     p_tls.add_argument("--save", action="store_true", help="Persist result to SQLite.")
 
-    p_rdap = sub.add_parser("rdap", parents=[common, output_flags], help="Query public RDAP domain registration metadata.")
+    p_rdap = sub.add_parser("rdap", parents=[common_sub, output_flags], help="Query public RDAP domain registration metadata.")
     p_rdap.add_argument("domain", help="Domain or URL.")
     p_rdap.add_argument("--save", action="store_true", help="Persist result to SQLite.")
 
-    p_sm = sub.add_parser("sitemap", parents=[common, output_flags], help="Fetch and parse robots.txt and sitemap.xml.")
+    p_sm = sub.add_parser("sitemap", parents=[common_sub, output_flags], help="Fetch and parse robots.txt and sitemap.xml.")
     p_sm.add_argument("target", help="Origin URL or domain.")
     p_sm.add_argument("--max-urls", type=int, default=100, help="Maximum sitemap URLs to return.")
 
-    p_file = sub.add_parser("analyze-file", parents=[common, output_flags], help="Run offline zero-trust scan and HTML extraction on a local file.")
+    p_file = sub.add_parser("analyze-file", parents=[common_sub, output_flags], help="Run offline zero-trust scan and HTML extraction on a local file.")
     p_file.add_argument("path", help="Path to local HTML/XML/text file.")
     p_file.add_argument("--url", default="https://fixture.invalid/", help="Reference base URL for resolving relative links.")
     p_file.add_argument("--save", action="store_true", help="Persist result to SQLite.")
 
-    p_hist = sub.add_parser("history", parents=[common], help="List saved intelligence records in SQLite.")
+    p_hist = sub.add_parser("history", parents=[common_sub], help="List saved intelligence records in SQLite.")
     p_hist.add_argument("--limit", type=int, default=20, help="Maximum records to list.")
     p_hist.add_argument("--json", action="store_true", dest="as_json", help="Output JSON.")
 
-    p_exp = sub.add_parser("export", parents=[common], help="Export a saved record by ID.")
+    p_exp = sub.add_parser("export", parents=[common_sub], help="Export a saved record by ID.")
     p_exp.add_argument("record_id", type=int, help="Database record ID.")
     p_exp.add_argument("--format", choices=["json", "md"], default="md", help="Export format.")
     p_exp.add_argument("--out", default=None, help="Optional output file path.")
 
-    p_burn = sub.add_parser("burn", parents=[common], help="Securely overwrite and delete the local SQLite database.")
+    p_burn = sub.add_parser("burn", parents=[common_sub], help="Securely overwrite and delete the local SQLite database.")
     p_burn.add_argument("--yes", action="store_true", help="Confirm destructive database wipe.")
 
-    sub.add_parser("ping-ai", parents=[common], help="Check local Ollama availability.")
+    sub.add_parser("ping-ai", parents=[common_sub], help="Check local Ollama availability.")
     return parser
 
 
@@ -482,6 +516,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify_network_posture(use_tor=use_tor)
         except Exception as exc:
             print(f"[!!!] PRE-FLIGHT CHECK FAILED: {exc}", file=sys.stderr)
+            return 1
+
+    # Pre-validate burn confirmation and DB file presence before initializing SQLite on disk.
+    if command == "burn" and not args.yes:
+        print("[!] Refusing to wipe database without --yes confirmation.", file=sys.stderr)
+        return 1
+    if command in {"burn", "export"} and not args.ephemeral and args.db:
+        from pathlib import Path
+        if not Path(args.db).exists():
+            print(f"[!] Database file not found: {args.db}", file=sys.stderr)
             return 1
 
     controller = OsintController(

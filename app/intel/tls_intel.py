@@ -21,16 +21,15 @@ def _extract_host(target: str) -> tuple[str, int | None]:
     raw = (target or "").strip()
     if not raw:
         raise ValueError("Host target must not be empty.")
-    if "://" in raw:
-        parsed = urlsplit(raw)
-        if not parsed.hostname:
-            raise ValueError(f"Could not extract host from '{target}'.")
-        return parsed.hostname, parsed.port
-    if ":" in raw and not raw.startswith("["):
-        host_part, port_part = raw.rsplit(":", 1)
-        if port_part.isdigit():
-            return host_part, int(port_part)
-    return raw.strip("[]"), None
+    candidate = raw if "://" in raw else f"https://{raw}"
+    parsed = urlsplit(candidate)
+    if not parsed.hostname:
+        raise ValueError(f"Could not extract host from '{target}'.")
+    try:
+        parsed_port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid port in target '{target}': {exc}") from exc
+    return parsed.hostname, parsed_port
 
 
 def _parse_cert_datetime(value: str | None) -> datetime | None:
@@ -139,9 +138,17 @@ def inspect_tls(
     Enforces SSRF validation before opening any socket connection.
     """
     host, extracted_port = _extract_host(target)
-    resolved_port = port or extracted_port or 443
+    resolved_port = port if port is not None else (extracted_port if extracted_port is not None else 443)
+    if not isinstance(resolved_port, int) or not (1 <= resolved_port <= 65535):
+        raise ValueError(f"TLS port must be between 1 and 65535, got {resolved_port!r}")
 
-    validate_host(host, resolved_port, allow_onion=use_tor, resolver=resolver)
+    validate_host(
+        host,
+        resolved_port,
+        allow_onion=use_tor,
+        skip_dns=use_tor,
+        resolver=resolver,
+    )
 
     if use_tor and probe_fn is None:
         return {
