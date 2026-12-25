@@ -24,7 +24,7 @@ from app.pipeline.parser import SafeParser
 from app.pipeline.sanitizer import Sanitizer
 from app.pipeline.scanner import SecurityScanner
 from app.pipeline.stream import StreamInterceptor
-from app.storage.database import SecureStorage
+from app.storage.database import SecureStorage, resolve_default_db_path
 from app.tui.app import OsintSecureApp
 
 logger = logging.getLogger(__name__)
@@ -381,7 +381,7 @@ class OsintController:
                 "  history               - List recent saved scans\n"
                 "  ping-ai               - Check local Ollama connectivity\n"
                 "  rotate                - Request new Tor circuit (when Tor ControlPort is active)\n"
-                "  burn                  - Securely wipe the local SQLite database"
+                "  burn --yes            - Securely wipe the local SQLite database"
             )
         if action == "burn":
             if "--yes" not in args:
@@ -522,10 +522,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if command == "burn" and not args.yes:
         print("[!] Refusing to wipe database without --yes confirmation.", file=sys.stderr)
         return 1
-    if command in {"burn", "export"} and not args.ephemeral and args.db:
-        from pathlib import Path
-        if not Path(args.db).exists():
-            print(f"[!] Database file not found: {args.db}", file=sys.stderr)
+    if command in {"burn", "export"} and not args.ephemeral:
+        target_db = Path(args.db or resolve_default_db_path())
+        if not target_db.exists():
+            print(f"[!] Database file not found: {target_db}", file=sys.stderr)
             return 1
 
     controller = OsintController(
